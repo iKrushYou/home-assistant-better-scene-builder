@@ -421,8 +421,13 @@ class SceneBuilderPanel extends HTMLElement {
         const e = regById.get(eid);
         const st = this._hass.states[eid];
         const areaId = (e && (e.area_id || deviceArea.get(e.device_id))) || UNASSIGNED;
+        // Prefer HA's own friendly name: it already combines the device name with
+        // the entity name. An entity whose registry name is blank ("") takes its
+        // device's name there, whereas original_name is the integration's default
+        // (e.g. "MSS560-87f1 Dimmer Switch"). The registry names are the fallback
+        // for entities that have no state yet.
         const name =
-          (e && (e.name || e.original_name)) || (st && st.attributes.friendly_name) || eid;
+          (st && st.attributes.friendly_name) || (e && (e.name || e.original_name)) || eid;
         // Remember area and name for every entity, so scene members that are
         // hidden from the picker still show up properly in Customize.
         this._entityArea.set(eid, areaId);
