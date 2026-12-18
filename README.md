@@ -18,7 +18,7 @@ they land in `scenes.yaml` and show up under
    showing what the scene will set it to.
    - Tap a tile's **icon** to turn it on or off.
    - Tap the **tile** to open its settings: brightness, color temperature,
-     color, fan speed or preset, thermostat mode and setpoints (including
+     color, fan speed or preset, thermostat mode and setpoints on a rotary dial (including
      heat/cool ranges), preset, fan and swing modes, cover position, volume and
      source, and select or number values.
    - **Preview** applies the scene to your accessories without saving it.

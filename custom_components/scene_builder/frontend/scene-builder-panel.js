@@ -404,6 +404,7 @@ class SceneBuilderPanel extends HTMLElement {
     root.addEventListener("click", (e) => this._onClick(e));
     root.addEventListener("input", (e) => this._onInput(e));
     root.addEventListener("change", (e) => this._onInput(e));
+    root.addEventListener("dial-change", (e) => this._onDial(e));
     root.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && this._sheetEid) this._closeSheet();
     });
@@ -1243,6 +1244,41 @@ class SceneBuilderPanel extends HTMLElement {
           )}">Remove from scene</button>
         </div>
       </div>`;
+    const dial = host.querySelector("scene-builder-dial");
+    if (dial) dial.config = this._dialConfig(t, (st && st.attributes) || {});
+  }
+
+  /** What the thermostat dial shows for a scene target. */
+  _dialConfig(t, a) {
+    const min = a.min_temp ?? 7;
+    const max = a.max_temp ?? 35;
+    const range = climateUsesRange(t, a);
+    const fill = { heat: "start", cool: "end", auto: "start" }[t.state] || "none";
+    return {
+      min,
+      max,
+      step: a.target_temp_step || 0.5,
+      unit: this._hass.config?.unit_system?.temperature || "°",
+      current: a.current_temperature,
+      range,
+      ...(range ? { low: t.target_temp_low, high: t.target_temp_high } : { value: t.temperature }),
+      color: tileColor("climate.", t),
+      fill: range ? "start" : fill,
+      inactive: t.state === "off" || (!range && fill === "none"),
+    };
+  }
+
+  _onDial(e) {
+    const t = this._targets.get(e.target.dataset.eid);
+    if (!t) return;
+    const { temperature, low, high } = e.detail;
+    if (temperature != null) t.temperature = temperature;
+    else {
+      t.target_temp_low = low;
+      t.target_temp_high = high;
+    }
+    this._dirty = true;
+    this._updateTile(e.target.dataset.eid);
   }
 
   _setCardOff(eid, off) {
@@ -1471,8 +1507,6 @@ class SceneBuilderPanel extends HTMLElement {
         const modes = a.hvac_modes || ["off", "heat", "cool", "auto", "heat_cool"];
         const min = a.min_temp ?? 7;
         const max = a.max_temp ?? 35;
-        const step = a.target_temp_step ?? 0.5;
-        const deg = (v) => `${v}°`;
         let html = "";
         // Preset first: a preset like Away sets its own temperatures, so the
         // mode and setpoints below only say what the thermostat returns to
@@ -1494,16 +1528,14 @@ class SceneBuilderPanel extends HTMLElement {
         } else if (climateUsesRange(t, a)) {
           t.target_temp_low ??= a.target_temp_low ?? clamp((t.temperature ?? min) - 2, min, max);
           t.target_temp_high ??= a.target_temp_high ?? clamp((t.temperature ?? max) + 2, min, max);
-          html +=
-            sliderRow("Low", "temp-low", eid, t.target_temp_low, min, max, step, deg) +
-            sliderRow("High", "temp-high", eid, t.target_temp_high, min, max, step, deg);
+          html += dialSlot(eid);
         } else if ((a.supported_features || 0) & CLIMATE_TARGET_TEMP || t.temperature != null) {
           t.temperature ??=
             a.temperature ??
             (t.target_temp_low != null && t.target_temp_high != null
               ? Math.round((t.target_temp_low + t.target_temp_high) / 2)
               : min);
-          html += sliderRow("Temperature", "temperature", eid, t.temperature, min, max, step, deg);
+          html += dialSlot(eid);
         }
         if (a.fan_modes?.length)
           html += selectRow(this._attrLabel(eid, "fan_mode", "Fan mode"), "set-attr:fan_mode", eid, t.fan_mode, a.fan_modes, true, (v) => this._label(eid, "fan_mode", v));
@@ -1616,24 +1648,6 @@ class SceneBuilderPanel extends HTMLElement {
       case "temperature":
         t.temperature = parseFloat(el.value);
         break;
-      case "temp-low":
-      case "temp-high": {
-        // Keep low <= high by pushing the other slider along.
-        const v = parseFloat(el.value);
-        const lowKey = ctrl === "temp-low";
-        t[lowKey ? "target_temp_low" : "target_temp_high"] = v;
-        const otherCtrl = lowKey ? "temp-high" : "temp-low";
-        const other = el
-          .closest(".sheet")
-          ?.querySelector(`[data-ctrl="${otherCtrl}"]`);
-        if (other && (lowKey ? v > Number(other.value) : v < Number(other.value))) {
-          other.value = String(v);
-          t[lowKey ? "target_temp_high" : "target_temp_low"] = v;
-          const otherVal = other.parentElement?.querySelector(".val");
-          if (otherVal) otherVal.textContent = formatCtrlValue(otherCtrl, v);
-        }
-        break;
-      }
       case "mp-volume":
         t.volume_level = parseInt(el.value, 10) / 100;
         break;
@@ -1676,6 +1690,11 @@ function segmented(ctrl, eid, value, options, fmt = prettyValue) {
         )
         .join("")}
     </div>`;
+}
+
+/** Placeholder for the thermostat dial; _renderSheet gives it its values. */
+function dialSlot(eid) {
+  return `<scene-builder-dial data-eid="${escapeAttr(eid)}"></scene-builder-dial>`;
 }
 
 function sliderRow(label, ctrl, eid, value, min, max, step, fmt) {
@@ -1734,13 +1753,255 @@ function formatCtrlValue(ctrl, raw) {
     case "cover-pos":
       return `${v}% open`;
     case "temperature":
-    case "temp-low":
-    case "temp-high":
       return `${v}°`;
     default:
       return `${v}`;
   }
 }
+
+// ---- thermostat dial -----------------------------------------------------
+
+const DIAL_R = 145;
+const DIAL_SWEEP = 270; // degrees, opening at the bottom
+const DIAL_START = 135;
+
+/**
+ * A rotary temperature dial that looks and works like Home Assistant's own:
+ * one handle for a single target, two for a low/high range, and +/- buttons.
+ * HA's element can't be used here: it sets the live thermostat as it turns,
+ * and its parts are only loaded once a dashboard has been opened.
+ *
+ * Set `config` once; fires "dial-change" with {temperature} or {low, high}.
+ */
+class SceneBuilderDial extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._drag = null;
+    this._selected = "low";
+  }
+
+  set config(c) {
+    this._c = c;
+    this._v = c.range ? { low: c.low, high: c.high } : { value: c.value };
+    if (!c.range) this._selected = "value";
+    else if (this._selected === "value") this._selected = "low";
+    this._build();
+    this._paint();
+  }
+
+  _build() {
+    const c = this._c;
+    const ids = Object.keys(this._v);
+    const names = { value: "Temperature", low: "Low", high: "High" };
+    const track = this._arc(c.min, c.max);
+    this.shadowRoot.innerHTML = `
+      <style>${DIAL_STYLES}</style>
+      <div class="dial ${c.inactive ? "inactive" : ""}" style="--value:${escapeAttr(c.color || "")}">
+        <svg viewBox="0 0 320 320">
+          <path class="bg" d="${track}"></path>
+          <path class="current" d=""></path>
+          ${ids.map((id) => `<path class="arc soft ${id}"></path><path class="arc active ${id}"></path>`).join("")}
+          <path class="current over" d=""></path>
+          <path class="hit" d="${track}"></path>
+          ${ids
+            .map(
+              (id) => `<g class="handle ${id}" data-id="${id}" role="slider" tabindex="0" aria-label="${names[id]}"
+                aria-valuemin="${c.min}" aria-valuemax="${c.max}"><circle class="grab" r="24"></circle><circle class="knob" r="12"></circle></g>`
+            )
+            .join("")}
+        </svg>
+        <div class="info">
+          <div class="targets">${ids
+            .map(
+              (id) =>
+                `<button class="target ${id}" data-id="${id}" aria-label="${names[id]}"><span class="num"></span><sup>${escapeHtml(c.unit)}</sup></button>`
+            )
+            .join("")}</div>
+          ${c.current == null ? "" : `<div class="now">Now ${escapeHtml(this._fmt(c.current))}${escapeHtml(c.unit)}</div>`}
+        </div>
+        <div class="buttons">
+          <button class="step" data-step="-1" aria-label="Lower"><svg viewBox="0 0 24 24"><path d="M19 13H5v-2h14v2Z"/></svg></button>
+          <button class="step" data-step="1" aria-label="Raise"><svg viewBox="0 0 24 24"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2Z"/></svg></button>
+        </div>
+      </div>`;
+    const $ = (s) => this.shadowRoot.querySelectorAll(s);
+    for (const b of $(".step")) b.onclick = () => this._nudge(this._selected, Number(b.dataset.step));
+    for (const b of $(".target"))
+      b.onclick = () => {
+        this._selected = b.dataset.id;
+        this._paint();
+      };
+    for (const h of $(".handle"))
+      h.onkeydown = (e) => {
+        const dir = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }[e.key];
+        if (!dir) return;
+        e.preventDefault();
+        this._selected = h.dataset.id;
+        this._nudge(h.dataset.id, dir);
+      };
+    for (const el of $(".hit, .handle")) {
+      el.onpointerdown = (e) => {
+        if (e.button) return;
+        e.preventDefault();
+        el.setPointerCapture(e.pointerId);
+        // Grabbing a handle moves that one. If both sit on the same value,
+        // wait for the first move to see which way it's going.
+        const raw = this._valueAt(e);
+        const tied = this._c.range && this._v.low === this._v.high;
+        this._drag = tied && el.dataset.id ? "tied" : el.dataset.id || this._nearest(raw);
+        if (!el.dataset.id) this._move(raw);
+        else if (!tied) {
+          this._selected = this._drag;
+          this._paint();
+        }
+      };
+      el.onpointermove = (e) => this._drag && this._move(this._valueAt(e));
+      el.onpointerup = el.onpointercancel = () => (this._drag = null);
+    }
+  }
+
+  _fmt(v) {
+    return String(Math.round(v * 10) / 10);
+  }
+
+  _angle(v) {
+    const { min, max } = this._c;
+    return DIAL_START + ((clamp(v, min, max) - min) / (max - min || 1)) * DIAL_SWEEP;
+  }
+
+  _point(v) {
+    const a = (this._angle(v) * Math.PI) / 180;
+    return [160 + DIAL_R * Math.cos(a), 160 + DIAL_R * Math.sin(a)];
+  }
+
+  _arc(from, to) {
+    const [x1, y1] = this._point(from);
+    const [x2, y2] = this._point(to);
+    const large = this._angle(to) - this._angle(from) > 180 ? 1 : 0;
+    return `M${x1} ${y1}A${DIAL_R} ${DIAL_R} 0 ${large} 1 ${x2} ${y2}`;
+  }
+
+  /** Value under the pointer; the gap at the bottom counts as the nearer end. */
+  _valueAt(e) {
+    const r = this.shadowRoot.querySelector("svg").getBoundingClientRect();
+    const deg =
+      (Math.atan2(e.clientY - r.top - r.height / 2, e.clientX - r.left - r.width / 2) * 180) / Math.PI;
+    const gap = (360 - DIAL_SWEEP) / 2;
+    const a = ((deg + gap - DIAL_START + 720) % 360) - gap;
+    const { min, max } = this._c;
+    return min + clamp(a / DIAL_SWEEP, 0, 1) * (max - min);
+  }
+
+  _nearest(raw) {
+    if (!this._c.range) return "value";
+    const { low, high } = this._v;
+    if (raw <= low) return "low";
+    if (raw >= high) return "high";
+    return raw - low <= high - raw ? "low" : "high";
+  }
+
+  _move(raw) {
+    if (this._drag === "tied") {
+      const step = this._c.step;
+      if (Math.abs(raw - this._v.low) < step / 2) return;
+      this._drag = raw < this._v.low ? "low" : "high";
+    }
+    this._selected = this._drag;
+    this._set(this._drag, raw);
+  }
+
+  _nudge(id, dir) {
+    this._set(id, this._v[id] + dir * this._c.step);
+  }
+
+  /** Snap to a step, stay in bounds, and never let low pass high. */
+  _set(id, raw) {
+    const { min, max, step } = this._c;
+    const lo = id === "high" ? Math.max(min, this._v.low) : min;
+    const hi = id === "low" ? Math.min(max, this._v.high) : max;
+    const v = clamp(Number((Math.round(raw / step) * step).toFixed(2)), lo, hi);
+    const changed = v !== this._v[id];
+    this._v[id] = v;
+    this._paint();
+    if (!changed) return;
+    const detail = this._c.range ? { low: this._v.low, high: this._v.high } : { temperature: v };
+    this.dispatchEvent(new CustomEvent("dial-change", { detail, bubbles: true, composed: true }));
+  }
+
+  _paint() {
+    const c = this._c;
+    const root = this.shadowRoot;
+    const cur = c.current != null && c.current >= c.min && c.current <= c.max ? c.current : null;
+    if (cur != null) for (const p of root.querySelectorAll(".current")) p.setAttribute("d", this._arc(cur, cur) + "h.01");
+    let over = false;
+    for (const [id, v] of Object.entries(this._v)) {
+      // Heat fills up to its target, cool fills down to it; the stretch the
+      // room still has to cover is drawn solid.
+      const end = id === "high" || c.fill === "end";
+      root.querySelector(`.soft.${id}`).setAttribute("d", end ? this._arc(v, c.max) : this._arc(c.min, v));
+      const active = root.querySelector(`.active.${id}`);
+      const busy = cur != null && c.fill !== "none" && (end ? cur > v : cur < v);
+      active.setAttribute("d", busy ? (end ? this._arc(v, cur) : this._arc(cur, v)) : "");
+      over = over || busy;
+      const h = root.querySelector(`.handle.${id}`);
+      const [x, y] = this._point(v);
+      h.setAttribute("transform", `translate(${x} ${y})`);
+      h.setAttribute("aria-valuenow", v);
+      h.setAttribute("aria-valuetext", `${this._fmt(v)}${c.unit}`);
+      const t = root.querySelector(`.target.${id}`);
+      t.querySelector(".num").textContent = this._fmt(v);
+      t.classList.toggle("selected", id === this._selected);
+      if (c.range) t.setAttribute("aria-pressed", id === this._selected);
+    }
+    root.querySelector(".current.over").classList.toggle("show", over);
+    // The selected handle on top, so it can be grabbed when the two overlap.
+    if (!this._drag && c.range) {
+      const h = root.querySelector(`.handle.${this._selected}`);
+      if (h.nextElementSibling && !h.matches(":focus")) h.parentNode.append(h);
+    }
+  }
+}
+
+const DIAL_STYLES = `
+  :host { display: block; }
+  .dial { position: relative; width: 100%; max-width: 280px; margin: 4px auto 0; --low: ${HEAT_COLOR}; --high: ${COOL_COLOR}; }
+  svg { display: block; width: 100%; overflow: visible; }
+  path { fill: none; stroke-linecap: round; stroke-width: 24px; }
+  .dial > svg { pointer-events: none; }
+  .bg { stroke: rgba(127, 127, 127, .28); }
+  .arc.value { stroke: var(--value); }
+  .arc.low { stroke: var(--low); }
+  .arc.high { stroke: var(--high); }
+  .soft { opacity: .5; }
+  .inactive .arc { display: none; }
+  .current { stroke: var(--primary-text-color, #212121); stroke-width: 8px; opacity: .5; }
+  .current.over { display: none; stroke: #fff; opacity: .9; }
+  .current.over.show { display: block; }
+  .hit { stroke: transparent; stroke-width: 48px; pointer-events: stroke; cursor: pointer; touch-action: none; }
+  .handle { pointer-events: all; cursor: grab; touch-action: none; outline: none; }
+  .grab { fill: transparent; }
+  .knob { fill: #fff; stroke: rgba(0, 0, 0, .18); stroke-width: 1px; }
+  .handle:focus-visible .knob { stroke: var(--primary-color, #03a9f4); stroke-width: 4px; }
+  .info { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 6px; pointer-events: none; }
+  .targets { display: flex; gap: 20px; }
+  button { font: inherit; color: inherit; background: none; border: none; padding: 0; cursor: pointer;
+    pointer-events: auto; -webkit-tap-highlight-color: transparent; }
+  .target { display: flex; align-items: flex-start; font-size: 46px; line-height: 1; opacity: .55; transition: opacity .18s;
+    font-variant-numeric: tabular-nums; }
+  .target.selected { opacity: 1; }
+  .target sup { font-size: 15px; line-height: 1.3; margin-left: 1px; }
+  .target:focus-visible, .step:focus-visible { outline: 2px solid var(--primary-color, #03a9f4); outline-offset: 3px; border-radius: 8px; }
+  .now { font-size: 14px; color: var(--secondary-text-color, #727272); }
+  .buttons { position: absolute; left: 0; right: 0; bottom: 4px; display: flex; justify-content: center; gap: 20px; pointer-events: none; }
+  .step { width: 44px; height: 44px; border-radius: 50%; border: 1px solid rgba(127, 127, 127, .5);
+    display: inline-flex; align-items: center; justify-content: center; }
+  .step svg { width: 22px; height: 22px; }
+  .step path { fill: currentColor; }
+`;
+
+if (!customElements.get("scene-builder-dial")) customElements.define("scene-builder-dial", SceneBuilderDial);
 
 // ---- helpers -------------------------------------------------------------
 
