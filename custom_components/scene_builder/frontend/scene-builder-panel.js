@@ -348,6 +348,7 @@ class SceneBuilderPanel extends HTMLElement {
     this._status = null; // {type, text}
     this._view = VIEW_SCENES;
     this._pick = null; // Set of entity_ids while the Accessories view is open
+    this._orphans = new Set(); // registry entities no integration provides any more
     this._query = ""; // Accessories view filter
     this._sheetEid = null; // entity whose control sheet is open
     this._lastClimateMode = new Map(); // for the climate tile's quick toggle
@@ -417,6 +418,7 @@ class SceneBuilderPanel extends HTMLElement {
         if (SCENE_DOMAINS.has(id.split(".")[0])) ids.add(id);
 
       const byArea = new Map();
+      this._orphans = new Set();
       for (const eid of ids) {
         const e = regById.get(eid);
         const st = this._hass.states[eid];
@@ -432,6 +434,11 @@ class SceneBuilderPanel extends HTMLElement {
         // hidden from the picker still show up properly in Customize.
         this._entityArea.set(eid, areaId);
         this._entityName.set(eid, name);
+        // In the registry but not provided by its integration any more: no state
+        // at all, or only the "restored" placeholder HA writes at startup. These
+        // are the entities HA's own entity page lets you remove.
+        if (e && (!st || st.attributes.restored)) this._orphans.add(eid);
+        else this._orphans.delete(eid);
         // Disabled (no usable state) and hidden (visible=false) entities stay
         // out of the picker. YAML helpers can't be hidden, so they always pass.
         if (e && (e.disabled_by || e.hidden_by)) continue;
@@ -546,6 +553,87 @@ class SceneBuilderPanel extends HTMLElement {
     this._query = "";
     this._view = VIEW_PICK;
     this._render(true);
+  }
+
+  /**
+   * Delete a room's orphaned entities from HA's entity registry, the same as
+   * selecting them under Settings > Entities and choosing Remove. Only entities
+   * no integration provides are offered, so they don't come straight back.
+   */
+  async _removeMissing(areaId) {
+    const list = (this._entitiesByArea.get(areaId) || []).filter((e) =>
+      this._orphans.has(e.entity_id)
+    );
+    if (!list.length) return;
+    const room = this._areaName.get(areaId) || areaId;
+    const names = list.map((e) => `  ${e.name} (${e.entity_id})`).join("\n");
+    if (
+      !window.confirm(
+        `Remove ${list.length} missing accessor${list.length === 1 ? "y" : "ies"} from ${room}?\n\n` +
+          `${names}\n\nThey'll be deleted from Home Assistant's entity registry. ` +
+          `Scenes and automations that use them aren't changed.`
+      )
+    )
+      return;
+    const failed = [];
+    for (const e of list) {
+      try {
+        await this._hass.callWS({ type: "config/entity_registry/remove", entity_id: e.entity_id });
+        this._pick?.delete(e.entity_id);
+        if (this._targets.delete(e.entity_id)) this._dirty = true;
+      } catch (err) {
+        failed.push(`${e.entity_id}: ${err.message || err}`);
+      }
+    }
+    const done = list.length - failed.length;
+    this._status = failed.length
+      ? { type: "error", text: `Removed ${done}. Couldn't remove ${failed.join("; ")}` }
+      : { type: "ok", text: `Removed ${done} missing accessor${done === 1 ? "y" : "ies"}.` };
+    await this._loadRegistries();
+  }
+
+  /** No live state: deleted from HA, or its integration no longer provides it. */
+  _isMissing(eid) {
+    return !this._hass.states[eid] || this._orphans.has(eid);
+  }
+
+  /**
+   * Customize: drop a room's missing accessories from this scene (saved with the
+   * scene), and delete any that are still in the entity registry.
+   */
+  async _removeMissingFromScene(areaId) {
+    const eids = [...this._targets.keys()].filter(
+      (eid) => this._isMissing(eid) && (this._entityArea.get(eid) || UNASSIGNED) === areaId
+    );
+    if (!eids.length) return;
+    const inRegistry = eids.filter((eid) => this._orphans.has(eid));
+    const names = eids.map((eid) => `  ${this._nameFor(eid)}`).join("\n");
+    const s = eids.length === 1 ? "y" : "ies";
+    if (
+      !window.confirm(
+        `Remove ${eids.length} missing accessor${s} from this scene?\n\n${names}\n\n` +
+          (inRegistry.length
+            ? `${inRegistry.length} of them will also be deleted from Home Assistant's entity registry. `
+            : "") +
+          `Save the scene to keep the change.`
+      )
+    )
+      return;
+    for (const eid of eids) this._targets.delete(eid);
+    this._dirty = true;
+    const failed = [];
+    for (const eid of inRegistry) {
+      try {
+        await this._hass.callWS({ type: "config/entity_registry/remove", entity_id: eid });
+      } catch (err) {
+        failed.push(`${eid}: ${err.message || err}`);
+      }
+    }
+    this._status = failed.length
+      ? { type: "error", text: `Removed from the scene, but couldn't delete ${failed.join("; ")}` }
+      : { type: "ok", text: `Removed ${eids.length} missing accessor${s}. Save to keep it.` };
+    if (inRegistry.length) await this._loadRegistries();
+    else this._render();
   }
 
   /** Done: add newly checked accessories, drop unchecked ones. */
@@ -816,11 +904,23 @@ class SceneBuilderPanel extends HTMLElement {
     const groups = this._groupByArea([...this._targets.keys()]);
     const sections = groups
       .map(
-        ([areaId, eids]) => `
+        ([areaId, eids]) => {
+          const missing = eids.filter((eid) => this._isMissing(eid)).length;
+          return `
         <section class="room">
-          <h2>${escapeHtml(this._areaName.get(areaId) || areaId)}</h2>
+          <div class="room-head">
+            <h2>${escapeHtml(this._areaName.get(areaId) || areaId)}</h2>
+            ${
+              missing
+                ? `<button class="text-btn danger" data-action="scene-remove-missing" data-area="${escapeAttr(
+                    areaId
+                  )}">Remove ${missing} missing</button>`
+                : ""
+            }
+          </div>
           <div class="tile-grid">${eids.map((eid) => this._renderEditTile(eid)).join("")}</div>
-        </section>`
+        </section>`;
+        }
       )
       .join("");
     const body = this._targets.size
@@ -896,13 +996,23 @@ class SceneBuilderPanel extends HTMLElement {
         if (!list.length) return "";
         const areaName = this._areaName.get(areaId) || areaId;
         const all = list.every((e) => this._pick.has(e.entity_id));
+        const missing = list.filter((e) => this._orphans.has(e.entity_id)).length;
         return `
           <section class="room" data-area="${escapeAttr(areaId)}">
             <div class="room-head">
               <h2>${escapeHtml(areaName)}</h2>
-              <button class="text-btn" data-action="pick-area" data-area="${escapeAttr(areaId)}">${
+              <span class="room-actions">
+                ${
+                  missing
+                    ? `<button class="text-btn danger" data-action="remove-missing" data-area="${escapeAttr(
+                        areaId
+                      )}">Remove ${missing} missing</button>`
+                    : ""
+                }
+                <button class="text-btn" data-action="pick-area" data-area="${escapeAttr(areaId)}">${
           all ? "Deselect all" : "Select all"
         }</button>
+              </span>
             </div>
             <div class="tile-grid">
               ${list.map((e) => this._renderPickTile(e, areaName)).join("")}
@@ -922,6 +1032,7 @@ class SceneBuilderPanel extends HTMLElement {
       <main class="content">
         <input id="search" class="search" type="search" placeholder="Search accessories"
           value="${escapeAttr(this._query)}" autocomplete="off" />
+        ${this._statusHtml()}
         ${sections}
         <p class="empty hidden" id="no-match">No accessories match your search.</p>
       </main>`;
@@ -942,7 +1053,9 @@ class SceneBuilderPanel extends HTMLElement {
         <span class="check">${ICON_CHECK}</span>
         <span class="tile-text">
           <span class="tile-name">${escapeHtml(name)}</span>
-          <span class="tile-state">${escapeHtml(stateSummary(eid, live))}</span>
+          <span class="tile-state">${escapeHtml(
+            this._orphans.has(eid) ? "No longer provided" : stateSummary(eid, live)
+          )}</span>
         </span>
       </button>`;
   }
@@ -1091,6 +1204,12 @@ class SceneBuilderPanel extends HTMLElement {
         this._refreshPickChrome();
         break;
       }
+      case "remove-missing":
+        this._removeMissing(a.dataset.area);
+        break;
+      case "scene-remove-missing":
+        this._removeMissingFromScene(a.dataset.area);
+        break;
       case "pick-done":
         this._applyPicker();
         break;
@@ -1562,6 +1681,7 @@ const STYLES = `
   .room h2 { font-size: 20px; font-weight: 700; margin: 0 0 10px 2px; }
   .room-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
   .room-head h2 { margin-bottom: 10px; }
+  .room-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 12px; }
 
   /* Tiles */
   .tile-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }

@@ -29,6 +29,12 @@ Adding an accessory starts from its current state, so you can set the room the
 way you want it and then save. Dropdowns have a **Don't set** option so a scene
 can leave that setting alone, and tapping the active fan preset again clears it.
 
+Accessories that no longer exist in Home Assistant show as **No longer
+provided** (Accessories) or **Unavailable** (Customize). A room with any of them
+gets a **Remove N missing** button: in Accessories it deletes them from the
+entity registry, and in Customize it drops them from the scene (and deletes any
+still in the registry). You confirm the list first.
+
 Includes YAML-defined helpers that aren't in the entity registry. Skips
 entities that are disabled or hidden in Home Assistant.
 
