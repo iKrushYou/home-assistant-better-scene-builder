@@ -1765,12 +1765,10 @@ const STYLES = `
     border: 2px solid rgba(127, 127, 127, .45); color: transparent;
   }
   .tile.pick.selected .check { background: var(--primary-color, #03a9f4); border-color: var(--primary-color, #03a9f4); color: #fff; }
-  /* Selected: a thick ring set off from the tile, so it reads on light (on)
-     tiles as well as dark ones. Unselected tiles recede a little. */
-  .tile.pick.selected { outline: 3px solid var(--primary-color, #03a9f4); outline-offset: 2px; }
-  .tile.pick:not(.selected) { opacity: .6; }
-  /* Room for the rings (3px + 2px gap on each tile) so neighbours don't touch. */
-  .tile-grid:has(> .tile.pick) { gap: 18px; }
+  /* Selected: a thick ring on the tile's edge. Unselected tiles are greyed
+     out, which is what makes the selection read on light (on) tiles. */
+  .tile.pick.selected { outline: 3px solid var(--primary-color, #03a9f4); outline-offset: 0; }
+  .tile.pick:not(.selected) { opacity: .4; }
   .tile.pick:not(.selected):hover { opacity: .85; }
 
   /* Scene list */
