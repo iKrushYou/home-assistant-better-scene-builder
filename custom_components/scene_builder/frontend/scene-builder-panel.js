@@ -115,6 +115,21 @@ function iconFor(eid, stateObj) {
   return own || DOMAIN_ICONS[eid.split(".")[0]] || "mdi:eye";
 }
 
+const HEAT_COLOR = "#ff9500";
+const COOL_COLOR = "#0a84ff";
+
+/**
+ * The icon for a tile or sheet. A thermostat in Heat/Cool gets a split icon,
+ * Cool blue on the top-left half and Heat orange on the bottom-right, the same
+ * as the thermostat tiles on the dashboards.
+ */
+function iconHtml(eid, stateObj, t) {
+  const icon = escapeAttr(iconFor(eid, stateObj));
+  if (eid.startsWith("climate.") && t && t.state === "heat_cool")
+    return `<span class="split-icon"><ha-icon class="half cool" icon="${icon}"></ha-icon><ha-icon class="half heat" icon="${icon}"></ha-icon></span>`;
+  return `<ha-icon icon="${icon}"></ha-icon>`;
+}
+
 // ---- state capture / sanitize -------------------------------------------
 
 /** Seed a scene target from an entity's current live state. */
@@ -302,8 +317,8 @@ function seedLightBrightness(eid, t, live) {
 function tileColor(eid, t) {
   const domain = eid.split(".")[0];
   if (domain === "climate") {
-    if (t.state === "heat") return "#ff9500";
-    if (t.state === "cool") return "#0a84ff";
+    if (t.state === "heat") return HEAT_COLOR;
+    if (t.state === "cool") return COOL_COLOR;
     return "#34c759";
   }
   return (
@@ -1044,7 +1059,7 @@ class SceneBuilderPanel extends HTMLElement {
         data-eid="${escapeAttr(eid)}" role="button" tabindex="0" style="--tile-color:${tileColor(eid, t)}">
         <button class="tile-icon" data-action="tile-toggle" data-eid="${escapeAttr(eid)}"
           aria-label="Turn ${escapeAttr(name)} on or off">
-          <ha-icon icon="${escapeAttr(iconFor(eid, st))}"></ha-icon>
+          ${iconHtml(eid, st, t)}
         </button>
         <span class="tile-text">
           <span class="tile-name">${escapeHtml(name)}</span>
@@ -1121,7 +1136,7 @@ class SceneBuilderPanel extends HTMLElement {
         data-action="pick-toggle" data-eid="${escapeAttr(eid)}"
         data-search="${escapeAttr(`${e.name} ${eid} ${areaName}`.toLowerCase())}"
         aria-pressed="${selected}" style="--tile-color:${tileColor(eid, live)}">
-        <span class="tile-icon"><ha-icon icon="${escapeAttr(iconFor(eid, st))}"></ha-icon></span>
+        <span class="tile-icon">${iconHtml(eid, st, live)}</span>
         <span class="check">${ICON_CHECK}</span>
         <span class="tile-text">
           <span class="tile-name">${escapeHtml(name)}</span>
@@ -1209,9 +1224,7 @@ class SceneBuilderPanel extends HTMLElement {
           this._nameFor(eid)
         )}" tabindex="-1">
           <div class="sheet-head">
-            <span class="sheet-icon" style="--tile-color:${tileColor(eid, t)}"><ha-icon icon="${escapeAttr(
-      iconFor(eid, st)
-    )}"></ha-icon></span>
+            <span class="sheet-icon" style="--tile-color:${tileColor(eid, t)}">${iconHtml(eid, st, t)}</span>
             <div class="sheet-title">
               <div class="sheet-name">${escapeHtml(this._nameFor(eid))}</div>
               <div class="sheet-sub">${escapeHtml(areaName)}${
@@ -1838,6 +1851,16 @@ const STYLES = `
   }
   .tile.on .tile-icon { color: var(--tile-color); background: color-mix(in srgb, var(--tile-color) 18%, transparent); }
   button.tile-icon:hover { filter: brightness(1.1); }
+  /* Heat/Cool: two copies of the icon, each clipped to one diagonal half. */
+  .split-icon { position: relative; display: inline-block; width: var(--mdc-icon-size, 22px); height: var(--mdc-icon-size, 22px); }
+  .split-icon .half { position: absolute; inset: 0; display: flex; }
+  .split-icon .cool { color: ${COOL_COLOR}; clip-path: polygon(0 0, 100% 0, 0 100%); }
+  .split-icon .heat { color: ${HEAT_COLOR}; clip-path: polygon(100% 0, 100% 100%, 0 100%); }
+  .tile.on .tile-icon:has(.split-icon), .sheet-icon:has(.split-icon) {
+    background: linear-gradient(135deg,
+      color-mix(in srgb, ${COOL_COLOR} 18%, transparent) 50%,
+      color-mix(in srgb, ${HEAT_COLOR} 18%, transparent) 50%);
+  }
   .tile-text { display: flex; flex-direction: column; min-width: 0; }
   .tile-name { font-size: 14px; font-weight: 600; line-height: 1.25;
     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
