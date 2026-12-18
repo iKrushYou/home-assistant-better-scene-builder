@@ -417,6 +417,17 @@ class SceneBuilderPanel extends HTMLElement {
       for (const id in this._hass.states)
         if (SCENE_DOMAINS.has(id.split(".")[0])) ids.add(id);
 
+      // Hardware that another entity drives, such as a mini-split or baseboard
+      // relay run by a Mini-split Thermostat (it names them in unit_entity and
+      // secondary_heaters). A scene should set the thermostat, not the parts.
+      const controlled = new Set();
+      for (const id in this._hass.states) {
+        const a = this._hass.states[id].attributes || {};
+        if (typeof a.unit_entity === "string") controlled.add(a.unit_entity);
+        if (Array.isArray(a.secondary_heaters))
+          for (const x of a.secondary_heaters) if (typeof x === "string") controlled.add(x);
+      }
+
       const byArea = new Map();
       this._orphans = new Set();
       for (const eid of ids) {
@@ -442,6 +453,10 @@ class SceneBuilderPanel extends HTMLElement {
         // Disabled (no usable state) and hidden (visible=false) entities stay
         // out of the picker. YAML helpers can't be hidden, so they always pass.
         if (e && (e.disabled_by || e.hidden_by)) continue;
+        // Settings and diagnostics (e.g. a relay's power-on behavior) aren't
+        // things a scene sets, and neither are parts a thermostat drives.
+        if (e && e.entity_category) continue;
+        if (controlled.has(eid)) continue;
         if (!byArea.has(areaId)) byArea.set(areaId, []);
         byArea.get(areaId).push({ entity_id: eid, name });
       }

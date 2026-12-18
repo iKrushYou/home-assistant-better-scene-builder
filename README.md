@@ -36,7 +36,11 @@ entity registry, and in Customize it drops them from the scene (and deletes any
 still in the registry). You confirm the list first.
 
 Includes YAML-defined helpers that aren't in the entity registry. Skips
-entities that are disabled or hidden in Home Assistant.
+entities that are disabled or hidden in Home Assistant, config and diagnostic
+entities (such as a relay's power-on behavior), and devices another entity
+drives: anything a thermostat names in its `unit_entity` or
+`secondary_heaters` attribute, as the Mini-split Thermostat does for its
+mini-split and baseboard heaters.
 
 ## Install with HACS (recommended)
 
