@@ -565,6 +565,18 @@ class SceneBuilderPanel extends HTMLElement {
 
   _enterPicker() {
     this._pick = new Set(this._targets.keys());
+    // Scene members the picker would normally leave out (hidden, config, or
+    // driven by a thermostat) still show while they're in this scene, marked
+    // "In scene, hidden", so you can see them and uncheck them.
+    const shown = new Set();
+    for (const list of this._entitiesByArea.values()) for (const e of list) shown.add(e.entity_id);
+    this._pickExtras = new Map();
+    for (const eid of this._targets.keys()) {
+      if (shown.has(eid) || this._isMissing(eid)) continue;
+      const areaId = this._entityArea.get(eid) || UNASSIGNED;
+      if (!this._pickExtras.has(areaId)) this._pickExtras.set(areaId, []);
+      this._pickExtras.get(areaId).push({ entity_id: eid, name: this._nameFor(eid), extra: true });
+    }
     this._query = "";
     this._view = VIEW_PICK;
     this._render(true);
@@ -651,10 +663,19 @@ class SceneBuilderPanel extends HTMLElement {
     else this._render();
   }
 
+  /** A room's tiles in the picker: its accessories plus this scene's hidden members. */
+  _pickList(areaId) {
+    const base = this._entitiesByArea.get(areaId) || [];
+    const extra = (this._pickExtras && this._pickExtras.get(areaId)) || [];
+    return extra.length ? [...base, ...extra].sort((x, y) => x.name.localeCompare(y.name)) : base;
+  }
+
   /** Done: add newly checked accessories, drop unchecked ones. */
   _applyPicker() {
     const pickable = new Set();
     for (const list of this._entitiesByArea.values())
+      for (const e of list) pickable.add(e.entity_id);
+    for (const list of (this._pickExtras || new Map()).values())
       for (const e of list) pickable.add(e.entity_id);
     for (const eid of this._pick) {
       if (!this._targets.has(eid)) {
@@ -1005,9 +1026,12 @@ class SceneBuilderPanel extends HTMLElement {
   }
 
   _renderPicker() {
-    const sections = this._areas
+    const areas = [...new Set([...this._areas, ...(this._pickExtras || new Map()).keys()])].sort(
+      (x, y) => this._areaSort(x, y)
+    );
+    const sections = areas
       .map((areaId) => {
-        const list = this._entitiesByArea.get(areaId) || [];
+        const list = this._pickList(areaId);
         if (!list.length) return "";
         const areaName = this._areaName.get(areaId) || areaId;
         const all = list.every((e) => this._pick.has(e.entity_id));
@@ -1069,7 +1093,11 @@ class SceneBuilderPanel extends HTMLElement {
         <span class="tile-text">
           <span class="tile-name">${escapeHtml(name)}</span>
           <span class="tile-state">${escapeHtml(
-            this._orphans.has(eid) ? "No longer provided" : stateSummary(eid, live)
+            this._orphans.has(eid)
+              ? "No longer provided"
+              : e.extra
+              ? `In scene, hidden · ${stateSummary(eid, live)}`
+              : stateSummary(eid, live)
           )}</span>
         </span>
       </button>`;
@@ -1080,7 +1108,7 @@ class SceneBuilderPanel extends HTMLElement {
     const root = this.shadowRoot;
     root.getElementById("pick-count").textContent = `${this._pick.size} selected`;
     for (const btn of root.querySelectorAll('[data-action="pick-area"]')) {
-      const list = this._entitiesByArea.get(btn.dataset.area) || [];
+      const list = this._pickList(btn.dataset.area);
       btn.textContent = list.every((e) => this._pick.has(e.entity_id))
         ? "Deselect all"
         : "Select all";
@@ -1210,7 +1238,7 @@ class SceneBuilderPanel extends HTMLElement {
         this._refreshPickChrome();
         break;
       case "pick-area": {
-        const list = this._entitiesByArea.get(a.dataset.area) || [];
+        const list = this._pickList(a.dataset.area);
         const all = list.every((x) => this._pick.has(x.entity_id));
         for (const x of list) {
           if (all) this._pick.delete(x.entity_id);
