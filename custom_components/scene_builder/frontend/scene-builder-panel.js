@@ -1669,7 +1669,10 @@ function cssEscape(s) {
 
 const STYLES = `
   :host {
-    display: block; height: 100%; overflow-y: auto; -webkit-overflow-scrolling: touch;
+    /* The panel must be its own scroller with a fixed height, or the page
+       scrolls instead and the sticky top and bottom bars scroll away with it.
+       height: 100% doesn't resolve inside HA's panel host, so use the viewport. */
+    display: block; height: 100vh; height: 100dvh; overflow-y: auto; -webkit-overflow-scrolling: touch;
     background: var(--primary-background-color, #f4f5f7);
     color: var(--primary-text-color, #212121);
     font-family: var(--paper-font-body1_-_font-family, -apple-system, BlinkMacSystemFont, Roboto, sans-serif);
