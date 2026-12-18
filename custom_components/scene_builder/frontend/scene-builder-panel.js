@@ -1191,6 +1191,7 @@ class SceneBuilderPanel extends HTMLElement {
           <div class="sheet-body ${isOff ? "is-off" : ""}">${
       body || `<p class="hint">On and off is the only setting for this accessory.</p>`
     }</div>
+          <button class="btn primary sheet-done" data-action="sheet-close">Done</button>
           <button class="text-btn danger sheet-remove" data-action="sheet-remove" data-eid="${escapeAttr(
             eid
           )}">Remove from scene</button>
@@ -1764,7 +1765,11 @@ const STYLES = `
     border: 2px solid rgba(127, 127, 127, .45); color: transparent;
   }
   .tile.pick.selected .check { background: var(--primary-color, #03a9f4); border-color: var(--primary-color, #03a9f4); color: #fff; }
-  .tile.pick.selected { box-shadow: 0 0 0 2px var(--primary-color, #03a9f4); }
+  /* Selected: a thick ring set off from the tile, so it reads on light (on)
+     tiles as well as dark ones. Unselected tiles recede a little. */
+  .tile.pick.selected { outline: 3px solid var(--primary-color, #03a9f4); outline-offset: 2px; }
+  .tile.pick:not(.selected) { opacity: .6; }
+  .tile.pick:not(.selected):hover { opacity: .85; }
 
   /* Scene list */
   .scene-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
@@ -1833,7 +1838,8 @@ const STYLES = `
   .sheet-body { display: flex; flex-direction: column; gap: 16px; margin-top: 18px; transition: opacity .15s; }
   .sheet-body.is-off { opacity: .4; }
   .sheet-body .hint { margin: 0; }
-  .sheet-remove { display: block; margin: 18px auto 0; }
+  .sheet-done { display: block; width: 100%; margin-top: 20px; }
+  .sheet-remove { display: block; margin: 10px auto 0; }
 
   /* HA-style switch */
   .switch { position: relative; width: 46px; height: 28px; flex: 0 0 auto; cursor: pointer; }
