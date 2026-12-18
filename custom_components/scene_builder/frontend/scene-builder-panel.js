@@ -204,6 +204,13 @@ const cap = (s) => {
   return str.charAt(0).toUpperCase() + str.slice(1);
 };
 
+/** Readable form of a raw mode or option value ("heat_cool" -> "Heat/Cool"). */
+const SPECIAL_LABELS = { heat_cool: "Heat/Cool", fan_only: "Fan only", dry: "Dry", auto: "Auto" };
+const prettyValue = (v) => SPECIAL_LABELS[String(v)] ?? cap(v);
+
+/** A climate preset that takes over the setpoints, e.g. "away". */
+const isActivePreset = (p) => p != null && p !== "" && String(p).toLowerCase() !== "none";
+
 /** One-line description of a target (or live) state, shown on a tile. */
 function stateSummary(eid, t) {
   const domain = eid.split(".")[0];
@@ -227,8 +234,10 @@ function stateSummary(eid, t) {
         return t.current_position === 0 ? "Closed" : `${t.current_position}% open`;
       return cap(t.state);
     case "climate": {
+      // A preset such as Away sets its own temperatures, so it's the headline.
+      if (isActivePreset(t.preset_mode)) return prettyValue(t.preset_mode);
       if (t.state === "off") return "Off";
-      const mode = cap(t.state === "heat_cool" ? "heat/cool" : t.state);
+      const mode = prettyValue(t.state);
       if (t.target_temp_low != null && t.target_temp_high != null && t.temperature == null)
         return `${mode}, ${t.target_temp_low}-${t.target_temp_high}°`;
       if (t.state === "heat_cool" && t.target_temp_low != null && t.target_temp_high != null)
@@ -1352,6 +1361,35 @@ class SceneBuilderPanel extends HTMLElement {
       sib.classList.toggle("active", sib === btn);
   }
 
+  /**
+   * Display label for a raw value, using HA's own translations where it has
+   * them (so a custom integration's names, like "Fan keep", come through),
+   * else a tidied-up version of the raw value.
+   */
+  _label(eid, attr, v) {
+    const st = this._hass.states[eid];
+    let out;
+    try {
+      if (st && attr === "state") out = this._hass.formatEntityState?.(st, v);
+      else if (st) out = this._hass.formatEntityAttributeValue?.(st, attr, v);
+    } catch (_) {
+      out = undefined;
+    }
+    return out && out !== String(v) ? out : prettyValue(v);
+  }
+
+  /** Display name of an attribute (e.g. swing_mode -> "Fan keep" if translated). */
+  _attrLabel(eid, attr, fallback) {
+    const st = this._hass.states[eid];
+    try {
+      const out = st && this._hass.formatEntityAttributeName?.(st, attr);
+      if (out && out !== attr) return out;
+    } catch (_) {
+      /* fall through */
+    }
+    return fallback;
+  }
+
   _renderCardBody(eid, domain, t, live) {
     const a = (live && live.attributes) || {};
     switch (domain) {
@@ -1398,7 +1436,18 @@ class SceneBuilderPanel extends HTMLElement {
         const max = a.max_temp ?? 35;
         const step = a.target_temp_step ?? 0.5;
         const deg = (v) => `${v}°`;
-        let html = segmented("set-state", eid, t.state, modes);
+        let html = "";
+        // Preset first: a preset like Away sets its own temperatures, so the
+        // mode and setpoints below only say what the thermostat returns to
+        // when the preset ends (the scene sets them first, then the preset).
+        // "none" is how many devices report "no preset"; it isn't settable.
+        const presets = (a.preset_modes || []).filter((p) => String(p).toLowerCase() !== "none");
+        const fmtPreset = (v) => this._label(eid, "preset_mode", v);
+        if (presets.length)
+          html += selectRow(this._attrLabel(eid, "preset_mode", "Preset"), "climate-preset", eid, t.preset_mode, presets, true, fmtPreset);
+        if (isActivePreset(t.preset_mode))
+          html += `<p class="hint preset-note">${escapeHtml(fmtPreset(t.preset_mode))} sets the temperature while it's on. The mode and temperature below are what the thermostat goes back to when ${escapeHtml(fmtPreset(t.preset_mode))} ends.</p>`;
+        html += segmented("set-state", eid, t.state, modes, (v) => this._label(eid, "state", v));
         // Store whatever setpoints the sliders display, so the scene saves
         // what you see even if you never drag them (e.g. right after switching
         // into or out of heat_cool).
@@ -1416,18 +1465,17 @@ class SceneBuilderPanel extends HTMLElement {
               : min);
           html += sliderRow("Temperature", "temperature", eid, t.temperature, min, max, step, deg);
         }
-        // "none" is how many devices report "no preset"; it isn't settable.
-        const presets = (a.preset_modes || []).filter((p) => String(p).toLowerCase() !== "none");
-        if (presets.length) html += selectRow("Preset", "set-attr:preset_mode", eid, t.preset_mode, presets, true);
-        if (a.fan_modes?.length) html += selectRow("Fan mode", "set-attr:fan_mode", eid, t.fan_mode, a.fan_modes, true);
-        if (a.swing_modes?.length) html += selectRow("Swing", "set-attr:swing_mode", eid, t.swing_mode, a.swing_modes, true);
+        if (a.fan_modes?.length)
+          html += selectRow(this._attrLabel(eid, "fan_mode", "Fan mode"), "set-attr:fan_mode", eid, t.fan_mode, a.fan_modes, true, (v) => this._label(eid, "fan_mode", v));
+        if (a.swing_modes?.length)
+          html += selectRow(this._attrLabel(eid, "swing_mode", "Swing"), "set-attr:swing_mode", eid, t.swing_mode, a.swing_modes, true, (v) => this._label(eid, "swing_mode", v));
         return html;
       }
       case "media_player": {
         let html =
           segmented("set-state", eid, t.state, ["on", "off", "playing", "paused", "idle"]) +
           sliderRow("Volume", "mp-volume", eid, Math.round((t.volume_level ?? 0) * 100), 0, 100, 1, (v) => `${v}%`);
-        if (a.source_list?.length) html += selectRow("Source", "set-attr:source", eid, t.source, a.source_list, true);
+        if (a.source_list?.length) html += selectRow("Source", "set-attr:source", eid, t.source, a.source_list, true, String);
         return html;
       }
       case "water_heater": {
@@ -1436,7 +1484,7 @@ class SceneBuilderPanel extends HTMLElement {
         const max = a.max_temp ?? 80;
         const step = a.target_temp_step ?? 1;
         return (
-          selectRow("Mode", "set-state", eid, t.state, opts) +
+          selectRow("Mode", "set-state", eid, t.state, opts, false, (v) => this._label(eid, "state", v)) +
           sliderRow("Temperature", "temperature", eid, t.temperature ?? min, min, max, step, (v) => `${v}°`)
         );
       }
@@ -1449,7 +1497,12 @@ class SceneBuilderPanel extends HTMLElement {
       }
       case "select":
       case "input_select":
-        return selectRow("Option", "set-state", eid, t.state, a.options || [t.state]);
+        // Options are your own text (input_select) or the device's: show as-is
+        // unless HA has a translation for them.
+        return selectRow("Option", "set-state", eid, t.state, a.options || [t.state], false, (v) => {
+          const out = this._label(eid, "state", v);
+          return out === prettyValue(v) ? String(v) : out;
+        });
       case "switch":
       case "input_boolean":
       case "siren":
@@ -1471,6 +1524,12 @@ class SceneBuilderPanel extends HTMLElement {
 
     // Dropdowns that set a single attribute ("set-attr:<name>"). An empty
     // value is "Don't set" and removes the attribute from the scene.
+    if (ctrl === "climate-preset") {
+      if (el.value === "") delete t.preset_mode;
+      else t.preset_mode = el.value;
+      this._updateTile(eid);
+      return this._renderSheet();
+    }
     if (ctrl.startsWith("set-attr:")) {
       const key = ctrl.slice("set-attr:".length);
       if (el.value === "") delete t[key];
@@ -1564,7 +1623,7 @@ function switchControl(ctrl, eid, checked) {
     </label>`;
 }
 
-function segmented(ctrl, eid, value, options) {
+function segmented(ctrl, eid, value, options, fmt = prettyValue) {
   return `
     <div class="segmented">
       ${options
@@ -1572,7 +1631,7 @@ function segmented(ctrl, eid, value, options) {
           (o) =>
             `<button class="seg${String(o) === String(value) ? " active" : ""}" data-ctrl="${ctrl}" data-eid="${escapeAttr(
               eid
-            )}" data-val="${escapeAttr(o)}">${escapeHtml(o)}</button>`
+            )}" data-val="${escapeAttr(o)}">${escapeHtml(fmt(o))}</button>`
         )
         .join("")}
     </div>`;
@@ -1590,7 +1649,7 @@ function sliderRow(label, ctrl, eid, value, min, max, step, fmt) {
 
 // allowUnset adds a "Don't set" option (value ""), so the scene can leave that
 // attribute alone.
-function selectRow(label, ctrl, eid, value, options, allowUnset = false) {
+function selectRow(label, ctrl, eid, value, options, allowUnset = false, fmt = prettyValue) {
   const unset = value == null || value === "";
   return `
     <label class="ctl">
@@ -1602,7 +1661,7 @@ function selectRow(label, ctrl, eid, value, options, allowUnset = false) {
             (o) =>
               `<option value="${escapeAttr(o)}" ${
                 String(o) === String(value) ? "selected" : ""
-              }>${escapeHtml(o)}</option>`
+              }>${escapeHtml(fmt(o))}</option>`
           )
           .join("")}
       </select>
@@ -1838,6 +1897,7 @@ const STYLES = `
   .sheet-body { display: flex; flex-direction: column; gap: 16px; margin-top: 18px; transition: opacity .15s; }
   .sheet-body.is-off { opacity: .4; }
   .sheet-body .hint { margin: 0; }
+  .sheet-body .preset-note { margin-top: -6px; font-size: 13px; color: var(--secondary-text-color, #8e8e93); }
   .sheet-done { display: block; width: 100%; margin-top: 20px; }
   .sheet-remove { display: block; margin: 10px auto 0; }
 
