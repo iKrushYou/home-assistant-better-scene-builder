@@ -167,7 +167,9 @@ function sanitizeTarget(entityId, target, stateObj) {
   if (out.preset_mode != null && String(out.preset_mode).toLowerCase() === "none")
     delete out.preset_mode;
 
-  if (domain === "climate" && stateObj) {
+  if (domain === "climate" && isActivePreset(out.preset_mode)) {
+    applyPresetMode(out, stateObj);
+  } else if (domain === "climate" && stateObj) {
     if (climateUsesRange(out, stateObj.attributes)) {
       delete out.temperature;
     } else {
@@ -210,6 +212,22 @@ const prettyValue = (v) => SPECIAL_LABELS[String(v)] ?? cap(v);
 
 /** A climate preset that takes over the setpoints, e.g. "away". */
 const isActivePreset = (p) => p != null && p !== "" && String(p).toLowerCase() !== "none";
+
+/**
+ * With a preset like Away, the scene sets only the mode and the preset. The
+ * mode is Heat/Cool where the thermostat has it, which is what the
+ * Mini-split Thermostat's Away runs in (it also saves the mode it had before,
+ * to return to when Away ends). Setpoints are left out so they can't
+ * overwrite the preset's own.
+ */
+function applyPresetMode(t, stateObj) {
+  const modes = (stateObj && stateObj.attributes.hvac_modes) || [];
+  if (modes.includes("heat_cool")) t.state = "heat_cool";
+  else if (t.state === "off") t.state = modes.find((m) => m !== "off") || t.state;
+  delete t.temperature;
+  delete t.target_temp_low;
+  delete t.target_temp_high;
+}
 
 /** One-line description of a target (or live) state, shown on a tile. */
 function stateSummary(eid, t) {
@@ -538,7 +556,12 @@ class SceneBuilderPanel extends HTMLElement {
       this._targets = new Map();
       for (const [eid, val] of Object.entries(cfg.entities || {})) {
         // scenes.yaml allows a bare state string as shorthand.
-        this._targets.set(eid, typeof val === "string" ? { state: val } : { ...val });
+        const t = typeof val === "string" ? { state: val } : { ...val };
+        // Older scenes may pair Away with a mode and setpoints; show them the
+        // way they'll be saved from now on.
+        if (eid.startsWith("climate.") && isActivePreset(t.preset_mode))
+          applyPresetMode(t, this._hass.states[eid]);
+        this._targets.set(eid, t);
       }
       this._dirty = false;
       this._status = null;
@@ -857,6 +880,7 @@ class SceneBuilderPanel extends HTMLElement {
       if (t.state !== "off") {
         this._lastClimateMode.set(eid, t.state);
         t.state = "off";
+        delete t.preset_mode;
       } else {
         const live = this._hass.states[eid];
         const modes = (live && live.attributes.hvac_modes) || [];
@@ -1445,13 +1469,16 @@ class SceneBuilderPanel extends HTMLElement {
         const fmtPreset = (v) => this._label(eid, "preset_mode", v);
         if (presets.length)
           html += selectRow(this._attrLabel(eid, "preset_mode", "Preset"), "climate-preset", eid, t.preset_mode, presets, true, fmtPreset);
-        if (isActivePreset(t.preset_mode))
-          html += `<p class="hint preset-note">${escapeHtml(fmtPreset(t.preset_mode))} sets the temperature while it's on. The mode and temperature below are what the thermostat goes back to when ${escapeHtml(fmtPreset(t.preset_mode))} ends.</p>`;
-        html += segmented("set-state", eid, t.state, modes, (v) => this._label(eid, "state", v));
+        const presetOn = isActivePreset(t.preset_mode);
+        if (presetOn)
+          html += `<p class="hint preset-note">${escapeHtml(fmtPreset(t.preset_mode))} sets the mode and temperatures itself, so there's nothing else to pick.</p>`;
+        else html += segmented("set-state", eid, t.state, modes, (v) => this._label(eid, "state", v));
         // Store whatever setpoints the sliders display, so the scene saves
         // what you see even if you never drag them (e.g. right after switching
         // into or out of heat_cool).
-        if (climateUsesRange(t, a)) {
+        if (presetOn) {
+          // No setpoints: the preset owns them.
+        } else if (climateUsesRange(t, a)) {
           t.target_temp_low ??= a.target_temp_low ?? clamp((t.temperature ?? min) - 2, min, max);
           t.target_temp_high ??= a.target_temp_high ?? clamp((t.temperature ?? max) + 2, min, max);
           html +=
@@ -1527,6 +1554,7 @@ class SceneBuilderPanel extends HTMLElement {
     if (ctrl === "climate-preset") {
       if (el.value === "") delete t.preset_mode;
       else t.preset_mode = el.value;
+      if (isActivePreset(t.preset_mode)) applyPresetMode(t, this._hass.states[eid]);
       this._updateTile(eid);
       return this._renderSheet();
     }
