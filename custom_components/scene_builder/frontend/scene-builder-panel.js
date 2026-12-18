@@ -1769,6 +1769,8 @@ const STYLES = `
      tiles as well as dark ones. Unselected tiles recede a little. */
   .tile.pick.selected { outline: 3px solid var(--primary-color, #03a9f4); outline-offset: 2px; }
   .tile.pick:not(.selected) { opacity: .6; }
+  /* Room for the rings (3px + 2px gap on each tile) so neighbours don't touch. */
+  .tile-grid:has(> .tile.pick) { gap: 18px; }
   .tile.pick:not(.selected):hover { opacity: .85; }
 
   /* Scene list */
